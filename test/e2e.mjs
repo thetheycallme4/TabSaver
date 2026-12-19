@@ -332,7 +332,7 @@ try {
   const press = async (sessionId, key) => {
     const digit = /^\d$/.test(key);
     const params = { key, code: digit ? `Digit${key}` : key.length === 1 ? `Key${key.toUpperCase()}` : key,
-      windowsVirtualKeyCode: { Escape: 27, Enter: 13, ArrowDown: 40, ArrowUp: 38 }[key] ?? key.toUpperCase().charCodeAt(0) };
+      windowsVirtualKeyCode: { Escape: 27, Enter: 13, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39 }[key] ?? key.toUpperCase().charCodeAt(0) };
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...params, ...(key.length === 1 ? { text: key } : key === 'Enter' ? { text: '\r' } : {}) }, sessionId);
     await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...params }, sessionId);
   };
@@ -375,6 +375,12 @@ try {
     const cats = () => Promise.all(['/o1', '/o2', '/o3', '/o4'].map(async (p) => (await saved(p))[0]?.category));
     const catsAre = (...want) => until(async () => (await cats()).join() === want.join(), want.join());
 
+    const target = () => ui(() => document.querySelector('#target').textContent);
+    assert.match(await target(), /this tab: Page \/o1/); // a saved window starts tab by tab
+    await press(s, 'ArrowLeft');
+    await until(async () => /all 4 tabs/.test(await target()), 'whole window');
+    if (process.env.SHOTS) await shoot(promptUrl, 'whole.png');
+    await press(s, 'Tab'); // type mode is the default
     await press(s, '1');
     await catsAre('Crimson', 'Crimson', 'Crimson', 'Crimson');
     assert((await saved('/o1'))[0].groupId);
@@ -385,7 +391,6 @@ try {
     for (const k of ['t', '1', 's', '2']) await press(s, k);
     await catsAre('Crimson', 'Inbox', 'Blue', 'Inbox');
     assert.equal((await saved('/o1'))[0].groupId, null);
-    if (process.env.SHOTS) { await sleep(300); await shoot(promptUrl, 'prompt.png'); }
     for (const k of ['u', 'u', 'u']) await press(s, k);
     await catsAre('Inbox', 'Inbox', 'Inbox', 'Inbox');
     const inGroup = (await model()).items.filter((i) => /\/o\d$/.test(i.url));
@@ -393,7 +398,7 @@ try {
     assert.deepEqual(paths(inGroup), ['/o1', '/o2', '/o3', '/o4']);
 
     // Every tab filed one by one, then undone: the emptied group comes back.
-    await until(() => ui(() => document.querySelector('[aria-current]')?.textContent.startsWith('Page /o1')), 'cursor');
+    await until(() => ui(() => document.querySelector('#unit [aria-current]')?.textContent.startsWith('Page /o1')), 'cursor');
     for (const k of ['1', '1', '1', '2']) await press(s, k);
     await catsAre('Crimson', 'Crimson', 'Crimson', 'Blue');
     assert((await Promise.all(['/o1', '/o4'].map(saved))).every(([i]) => i.groupId === null));
@@ -401,12 +406,72 @@ try {
     await catsAre('Inbox', 'Inbox', 'Inbox', 'Inbox');
     assert.equal(new Set(await Promise.all(['/o1', '/o2', '/o3', '/o4'].map(async (p) => (await saved(p))[0].groupId))).size, 1);
 
-    await press(s, 'Escape');
-    await until(() => ui(() => !document.querySelector('[aria-current]')), 'whole group view');
+    await press(s, 'ArrowLeft');
+    await until(() => ui(() => !document.querySelector('#unit [aria-current]')), 'whole group view');
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: '/', code: 'Slash', text: '/', windowsVirtualKeyCode: 191 }, s);
     await cdp('Input.insertText', { text: 'Recipes' }, s);
     await press(s, 'Enter');
     await catsAre('Recipes', 'Recipes', 'Recipes', 'Recipes');
+    await press(s, 'Escape').catch(() => {});
+    await until(async () => !(await cdp('Target.getTargets')).targetInfos.some((t) => t.url === promptUrl), 'prompt to close');
+  });
+
+  await check('navigate mode: hjkl and Enter; type mode: filter, arrows, create, skip, undo', async () => {
+    for (const n of ['Taxes', 'Travel', 'Trains', 'Garden', 'Music', 'Zebra']) await send('createCategory', { name: n });
+    await send('save', { scope: 'window', windowId: await open(['/v1', '/v2', '/v3', '/v4', '/v5', '/v6']) });
+    const s = await session(promptUrl);
+    const ui = await attach((await findTarget((t) => t.url === promptUrl)).targetId);
+    await until(() => ui(() => document.querySelectorAll('#unit li').length === 6), 'organizer');
+    const cat = async (p) => (await saved(p))[0].category;
+    const isCat = (p, want) => until(async () => (await cat(p)) === want, `${p} in ${want}`);
+    const list = (await order()).slice(1);
+    assert.equal(list.length, 10);
+    assert.equal(await ui(() => document.activeElement.id), 'find'); // opens ready to type, whatever was used last
+    await press(s, 'Tab');
+    await until(() => ui(() => document.querySelector('#categories').className === 'grid'), 'navigate mode');
+    const columns = await ui(() => getComputedStyle(document.querySelector('#categories')).gridTemplateColumns.split(' ').length);
+    assert(columns > 1 && columns < 10);
+    const picked = () => ui(() => document.querySelector('#categories [aria-current]')?.lastChild.textContent);
+
+    for (const k of ['l', 'j', 'h']) await press(s, k);
+    assert.equal(await picked(), list[columns]);
+    await press(s, 'k');
+    assert.equal(await picked(), list[0]);
+    await press(s, 'j');
+    await press(s, 'Enter');
+    await isCat('/v1', list[columns]);
+    await press(s, '0');
+    await isCat('/v2', list[9]);
+    if (process.env.SHOTS) { await sleep(300); await shoot(promptUrl, 'navigate.png'); }
+
+    // "tra" matches Travel then Trains; the arrow picks the second.
+    await press(s, 'i');
+    for (const k of ['t', 'r', 'a']) await press(s, k);
+    assert.equal(await picked(), 'Travel');
+    await press(s, 'ArrowDown');
+    assert.equal(await picked(), 'Trains');
+    if (process.env.SHOTS) await shoot(promptUrl, 'type.png');
+    await press(s, 'Enter');
+    await press(s, 'Enter'); // stray: nothing typed, so it must do nothing
+    await isCat('/v3', 'Trains');
+    await sleep(300);
+    assert.equal(await cat('/v4'), 'Inbox');
+
+    await press(s, 'ArrowRight');
+    for (const k of ['n', 'e', 'w', 'Enter']) await press(s, k);
+    await isCat('/v5', 'new');
+    assert.equal(await cat('/v4'), 'Inbox');
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2, windowsVirtualKeyCode: 90 }, s);
+    await isCat('/v5', 'Inbox');
+    await press(s, '1');
+    await isCat('/v5', list[0]);
+
+    await press(s, 'Tab');
+    assert.equal(await ui(() => document.querySelector('#navigate').ariaPressed), 'true');
+    await press(s, 'Tab');
+    assert.equal(await ui(() => document.querySelector('#type').ariaPressed), 'true');
+    // One Esc exits, even tab by tab with text in the box.
+    await press(s, 'x');
     await press(s, 'Escape').catch(() => {});
     await until(async () => !(await cdp('Target.getTargets')).targetInfos.some((t) => t.url === promptUrl), 'prompt to close');
   });
@@ -438,6 +503,8 @@ try {
     assert(!(await tabs()).some((t) => t.url === `${base}/manager.html`));
     const inbox = async () => (await model()).items.filter((i) => !i.archived && i.category === 'Inbox').length;
     assert(await inbox() > 0);
+    const pressed = () => ui(() => document.querySelector('#unit [aria-pressed=true]')?.textContent);
+    assert.notEqual(await pressed(), 'One tab at a time'); // the Inbox starts with whole windows
     for (let i = 0; i < 20 && await inbox(); i++) { await press(s, '2'); await sleep(150); }
     assert.equal(await inbox(), 0);
     await press(s, 'Escape');

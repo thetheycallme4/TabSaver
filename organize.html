@@ -11,11 +11,15 @@
     <span id="left"></span>
   </header>
   <section id="unit" aria-live="polite"></section>
-  <div id="categories" role="group" aria-label="Categories"></div>
-  <form id="finder" hidden>
-    <input id="find" placeholder="Find or create a category" aria-label="Find or create a category" autocomplete="off">
-    <p id="match"></p>
-  </form>
+  <section id="chooser">
+    <div id="modes" class="switch" role="group" aria-label="How to choose a category">
+      <button id="type" tabindex="-1">Type</button>
+      <button id="navigate" tabindex="-1">Navigate</button>
+      <kbd class="key">Tab</kbd>
+    </div>
+    <input id="find" placeholder="Type a category name" aria-label="Category name" autocomplete="off" spellcheck="false" hidden>
+    <div id="categories" role="group" aria-label="Categories"></div>
+  </section>
   <p id="status" role="status"></p>
   <footer id="actions"></footer>
 </main>

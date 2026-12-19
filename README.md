@@ -21,16 +21,34 @@ A Brave/Chromium extension that saves and closes a tab, a window, or everything 
 
 Press `O` in the manager to sort the Inbox one window group or single tab at a time. After you save a window, the same organizer opens for that window's uncategorized tabs. Press `Esc` to leave them in the Inbox, or turn the prompt off in the manager.
 
+A window you just saved starts one tab at a time; the Inbox starts with whole windows. Press `←` to switch.
+
+It opens in type mode:
+
 | Key | Action |
 |---|---|
-| `1`–`9` | Assign that category |
-| `/` | Find or create a category by name |
-| `T` or `Enter` | Switch between the whole group and tab by tab |
+| Type a name, then `Enter` | Assign the best match, or create the category |
+| `↑` `↓` | Choose a different match |
+| `1`–`9`, `0` | Assign one of the first ten categories (box empty) |
+| `→` | Skip, leaving it in the Inbox (box empty) |
+| `Cmd+Z` or `Ctrl+Z` | Undo (box empty) |
+| `←` | Switch between the whole window and one tab at a time (box empty) |
+| `Tab` | Navigate mode |
+| `Esc` | Exit |
+
+Navigate mode:
+
+| Key | Action |
+|---|---|
+| `h` `j` `k` `l`, then `Enter` | Move through the categories and assign one |
+| `1`–`9`, `0` | Assign one of the first ten categories |
+| `←` or `T` | Switch between the whole window and one tab at a time |
 | `↑` `↓` | Pick a tab in the group |
 | `S` or `→` | Skip, leaving it in the Inbox |
 | `A` | Archive |
 | `U` | Undo |
-| `Esc` | Back, or close |
+| `Tab`, `I` or `/` | Type mode |
+| `Esc` | Exit |
 
 ## Install
 
