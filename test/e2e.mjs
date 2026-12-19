@@ -16,12 +16,14 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.once('listening', r));
 const site = `http://127.0.0.1:${server.address().port}`;
 
-const browser = spawn(BRAVE, ['--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+let nextId = 0, buffer = '', browser;
+const waiting = new Map();
+function launch() {
+  buffer = '';
+  browser = spawn(BRAVE, ['--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
   `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--window-size=1200,800', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 
-let nextId = 0, buffer = '';
-const waiting = new Map();
 browser.stdio[4].on('data', (d) => {
   buffer += d;
   const parts = buffer.split('\0');
@@ -32,6 +34,8 @@ browser.stdio[4].on('data', (d) => {
     if (m.method === 'Runtime.exceptionThrown') console.error('PAGE ERROR', m.params.exceptionDetails.exception?.description);
   }
 });
+}
+launch();
 const cdp = (method, params = {}, sessionId) => new Promise((ok, fail) => {
   const id = ++nextId;
   const timer = setTimeout(() => fail(new Error(`${method} timed out`)), 20000);
@@ -45,7 +49,8 @@ async function until(fn, what) {
 }
 
 try {
-  const { id: ext } = await cdp('Extensions.loadUnpacked', { path: resolve(import.meta.dirname, '..') });
+  const extPath = resolve(import.meta.dirname, '..');
+  const { id: ext } = await cdp('Extensions.loadUnpacked', { path: extPath });
   const base = `chrome-extension://${ext}`;
   // A popup-type window hosts the test driver, so saves ignore it.
   const attach = async (targetId) => {
@@ -60,14 +65,18 @@ try {
     };
   };
   const findTarget = (test) => until(async () => (await cdp('Target.getTargets')).targetInfos.find(test), 'target');
+  let page;
+  async function startDriver() {
   const { targetId } = await cdp('Target.createTarget', { url: `${base}/popup.html` });
   const boot = await attach(targetId);
   await until(() => boot(() => !!globalThis.chrome?.windows), 'extension page');
   await boot((u) => chrome.windows.create({ url: u, type: 'popup' }).then(() => {}), `${base}/base.css`);
   const driver = await findTarget((t) => t.url === `${base}/base.css`);
-  const page = await attach(driver.targetId);
+  page = await attach(driver.targetId);
   await until(() => page(() => !!globalThis.chrome?.windows), 'driver');
   await cdp('Target.closeTarget', { targetId });
+  }
+  await startDriver();
 
   const send = (action, args) => page(async (action, args) => {
     const r = await chrome.runtime.sendMessage({ action, args });
@@ -99,7 +108,7 @@ try {
   await check('save one tab: bookmarked in Inbox, closed, others untouched', async () => {
     win = await open(['/a', '/b', '/c']);
     const b = (await tabs()).find((t) => t.url === `${site}/b`);
-    assert.deepEqual(await send('save', { scope: 'tab', tabId: b.id }), { saved: 1, closed: 1 });
+    assert.deepEqual(await send('save', { scope: 'tab', tabId: b.id }), { saved: 1, closed: 1, skipped: 0 });
     const [item] = (await model()).items;
     assert.equal(item.title, 'Page /b');
     assert.equal(item.category, 'Inbox');
@@ -193,10 +202,87 @@ try {
     assert(left.some((t) => t.url === `${base}/manager.html`));
   });
 
+  const tabAt = async (path, windowId) => (await tabs()).find((t) => t.url === site + path && (!windowId || t.windowId === windowId));
+  const saved = async (path) => (await model()).items.filter((i) => i.url === site + path && !i.archived);
+  const openState = () => page(async () => (await import('./open.js')).readOpen());
+  const newTab = (windowId, path) => page((windowId, url) => chrome.tabs.create({ windowId, url }).then((t) => t.id), windowId, site + path);
+  const catOf = async (id) => (await openState()).tabs[id]?.cat;
+
+  await check('a pinned tab that is already saved is skipped', async () => {
+    const pin = await tabAt('/pin');
+    assert.deepEqual(await send('save', { scope: 'window', windowId: pin.windowId }), { saved: 0, closed: 0, skipped: 1 });
+    assert.equal((await saved('/pin')).length, 1);
+  });
+
+  let red, blue;
+  await check('categories get distinct colors that can be changed and survive a rename', async () => {
+    red = await send('createCategory', { name: 'Red' });
+    blue = await send('createCategory', { name: 'Blue' });
+    const color = async (id) => (await model()).categories.find((c) => c.id === id).color;
+    assert.notEqual(await color(red), await color(blue));
+    await send('setColor', { id: red, color: 'red' });
+    await send('renameCategory', { id: red, name: 'Crimson' });
+    assert.equal(await color(red), 'red');
+  });
+
+  await check('assigned tab saves to its category; after restore and re-save it returns there', async () => {
+    const w = await open(['/cat', '/other']);
+    const id = (await tabAt('/cat')).id;
+    await send('assignTab', { tabId: id, categoryId: red });
+    assert.equal(await page((tabId) => chrome.action.getBadgeText({ tabId }), id), 'Cri');
+    await send('save', { scope: 'tab', tabId: id });
+    let [item] = await saved('/cat');
+    assert.equal(item.category, 'Crimson');
+    await send('restore', { ids: [item.id], windowId: w });
+    assert.equal(await catOf((await tabAt('/cat')).id), red);
+    // Even without the open assignment, the archive remembers.
+    await send('assignTab', { tabId: (await tabAt('/cat')).id, categoryId: null });
+    await send('save', { scope: 'tab', tabId: (await tabAt('/cat')).id });
+    [item] = await saved('/cat');
+    assert.equal(item.category, 'Crimson');
+    assert(!(await model()).items.some((i) => i.url === `${site}/cat` && i.archived));
+    await send('undo');
+    await send('save', { scope: 'window', windowId: w });
+  });
+
+  await check('window category covers open tabs only; a lock also covers new ones', async () => {
+    const w = await open(['/w1', '/w2']);
+    await send('assignWindow', { windowId: w, categoryId: blue });
+    const loose = await newTab(w, '/w3');
+    await sleep(300);
+    assert.equal(await catOf(loose), undefined);
+    await send('lockWindow', { windowId: w, categoryId: blue });
+    const auto = await newTab(w, '/w4');
+    await until(async () => (await catOf(auto)) === blue, 'auto category');
+    await send('assignTab', { tabId: auto, categoryId: red });
+    await send('save', { scope: 'window', windowId: w });
+    assert.deepEqual(await Promise.all(['/w1', '/w2', '/w3', '/w4'].map(async (p) => (await saved(p))[0].category)),
+      ['Blue', 'Blue', 'Inbox', 'Crimson']);
+    const names = new Set(await Promise.all(['/w1', '/w3', '/w4'].map(async (p) => (await saved(p))[0].groupTitle.replace(/ \(\d+\)$/, ''))));
+    assert.equal(names.size, 1);
+    await send('undo');
+    const again = await until(() => tabAt('/w4'), 'reopened');
+    assert.equal(await catOf(again.id), red);
+    assert.equal((await openState()).locks[again.windowId].cat, blue);
+    await sleep(500);
+    assert.equal(await catOf((await tabAt('/w3')).id), undefined);
+    await send('save', { scope: 'window', windowId: again.windowId });
+  });
+
+  await check('changing an archived tab\'s category keeps it archived; dropping it on a category does not', async () => {
+    const [item] = await saved('/w1');
+    await send('archive', { ids: [item.id] });
+    const now = async () => { const i = (await model()).items.find((x) => x.id === item.id); return [i.category, i.archived]; };
+    await send('move', { ids: [item.id], categoryId: red, keepArchived: true });
+    assert.deepEqual(await now(), ['Crimson', true]);
+    await send('move', { ids: [item.id], categoryId: blue });
+    assert.deepEqual(await now(), ['Blue', false]);
+  });
+
   await check('browser pages are never saved', async () => {
     const id = await page(async () => (await chrome.tabs.create({ url: 'chrome://version' })).id);
     await sleep(500);
-    assert.deepEqual(await send('save', { scope: 'tab', tabId: id }), { saved: 0, closed: 0 });
+    assert.deepEqual(await send('save', { scope: 'tab', tabId: id }), { saved: 0, closed: 0, skipped: 0 });
     assert((await tabs()).some((t) => t.id === id));
   });
 
@@ -210,14 +296,57 @@ try {
     await ui(() => { const s = document.querySelector('#search'); s.value = ''; s.oninput(); });
     await ui(() => document.querySelector('.row input').click());
     assert.equal(await ui(() => document.querySelector('#count').textContent), '1 selected');
+    await ui(() => document.querySelector('#bulk-clear').click());
+    const picked = await ui((red) => {
+      const row = [...document.querySelectorAll('.row')].find((r) => r.querySelector('.title').textContent === 'Page /w2');
+      const chip = row.querySelector('.chip');
+      chip.value = red;
+      chip.onchange();
+      return true;
+    }, red);
+    assert(picked);
+    await until(async () => (await saved('/w2'))[0].category === 'Crimson', 'chip to change the category');
+    await ui(() => [...document.querySelectorAll('nav button')].find((b) => b.textContent.startsWith('Crimson')).click());
+    assert.equal(await ui(() => document.querySelectorAll('.swatch').length), 9);
+    if (process.env.SHOTS) { await sleep(300); await shoot(`${base}/manager.html`, 'category.png'); }
+    await ui(() => document.querySelector('nav button').click());
     if (process.env.SHOTS) await shoot(`${base}/manager.html`, 'manager.png');
   });
 
   await check('popup renders with shortcuts and categories', async () => {
     const { targetId } = await cdp('Target.createTarget', { url: `${base}/popup.html` });
     const ui = await attach(targetId);
-    await until(() => ui(() => document.querySelectorAll('#category option').length >= 2 && document.querySelector('kbd').textContent), 'popup');
+    await until(() => ui(() => document.querySelectorAll('#tab-category option').length >= 5 && document.querySelector('kbd').textContent), 'popup');
+    const pick = (sel, value) => ui((sel, value) => { const s = document.querySelector(sel); s.value = value; s.onchange(); }, sel, value);
+    await pick('#window-category', blue);
+    await until(() => ui(() => !document.querySelector('#lock').disabled), 'lock to enable');
+    await ui(() => document.querySelector('#lock').click());
+    await until(async () => Object.values((await openState()).locks).some((l) => l.cat === blue && !l.closedAt), 'lock');
+    await pick('#tab-category', red);
+    await until(() => ui((red) => document.querySelector('#tab-category').value === red, red), 'tab category');
     if (process.env.SHOTS) await shoot(`${base}/popup.html`, 'popup.png');
+  });
+
+  await check('categories and locks come back after a browser restart', async () => {
+    const w = await open(['/r1', '/r2']);
+    await send('assignWindow', { windowId: w, categoryId: blue });
+    await send('lockWindow', { windowId: w, categoryId: blue });
+    await send('assignTab', { tabId: (await tabAt('/r2')).id, categoryId: red });
+    const exited = new Promise((r) => browser.once('exit', r));
+    await Promise.race([cdp('Browser.close').catch(() => {}), exited]);
+    await exited;
+    launch();
+    const again = await cdp('Extensions.loadUnpacked', { path: extPath });
+    assert.equal(again.id, ext);
+    await startDriver();
+    // Stand in for session restore, which headless mode does not do.
+    if (!(await tabAt('/r1'))) await open(['/r1', '/r2']);
+    const r1 = await tabAt('/r1');
+    const r2 = await tabAt('/r2');
+    assert.notEqual(r1.windowId, w);
+    await until(async () => (await catOf(r1.id)) === blue && (await catOf(r2.id)) === red, 'categories to return');
+    const fresh = await newTab(r1.windowId, '/r3');
+    await until(async () => (await catOf(fresh)) === blue, 'lock to return');
   });
 
   async function shoot(url, name) {

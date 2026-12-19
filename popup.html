@@ -4,18 +4,30 @@
 <title>Tab Saver</title>
 <link rel="stylesheet" href="base.css">
 <style>
-  body { width: 290px; padding: 12px; display: grid; gap: 8px; }
+  body { width: 310px; padding: 12px; display: grid; gap: 8px; }
   .save { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; text-align: left; }
   .save.primary kbd { color: inherit; }
-  label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-  select { flex: 1; min-width: 0; color: var(--text); }
+  fieldset { border: 0; border-top: 1px solid var(--line); margin: 4px 0 0; padding: 10px 0 0; display: grid; gap: 8px; min-width: 0; }
+  .field { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 8px; }
+  .field select { border-left: 6px solid var(--c, var(--line)); }
+  .lock { display: flex; align-items: center; gap: 8px; margin-left: 92px; }
+  #new { display: flex; gap: 8px; }
+  #new input { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
   footer { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 8px; }
   #status { margin: 0; color: var(--muted); }
 </style>
 <button class="save primary" data-scope="tab">Save tab <kbd data-key="save-tab"></kbd></button>
 <button class="save" data-scope="window">Save window <kbd data-key="save-window"></kbd></button>
 <button class="save" data-scope="all">Save everything <kbd data-key="save-all"></kbd></button>
-<label>Save to <select id="category"></select></label>
+<fieldset id="assign" aria-label="Categories for open tabs">
+  <label class="field">This tab <select id="tab-category"></select></label>
+  <label class="field">This window <select id="window-category"></select></label>
+  <label class="lock"><input type="checkbox" id="lock"> Lock: new tabs join it</label>
+  <form id="new" hidden>
+    <input id="new-name" placeholder="Category name" aria-label="Category name" required>
+    <button class="primary">Add</button>
+  </form>
+</fieldset>
 <p id="status" role="status" hidden></p>
 <footer>
   <button class="plain" id="manager">Manager</button>

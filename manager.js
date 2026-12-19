@@ -1,8 +1,9 @@
 import { $, send, el, plural, shortcuts, editShortcuts } from './ui.js';
-import { readModel, INBOX } from './store.js';
+import { readModel, INBOX, COLORS } from './store.js';
 
 const ALL = '*all';
 const ARCHIVE_VIEW = '*archive';
+const NEW = '*new';
 
 let model = { categories: [], groups: [], items: [] };
 let view = ALL; // ALL, ARCHIVE_VIEW, or a category folder ID
@@ -112,6 +113,41 @@ function checkbox(items, label) {
   return box;
 }
 
+const colorOf = (title) => COLORS[model.categories.find((c) => c.title === title)?.color ?? 'grey'];
+
+const sortedCategories = () => [...model.categories].sort((a, b) =>
+  (b.title === INBOX) - (a.title === INBOX) || byName(a, b));
+
+async function newCategory() {
+  const name = prompt('Category name');
+  return name == null ? undefined : act('createCategory', { name });
+}
+
+const categoryOptions = () => [
+  ...sortedCategories().map((c) => el('option', { value: c.id, textContent: c.title })),
+  el('option', { value: NEW, textContent: '+ New category…' }),
+];
+
+// A colored label that is also the control for changing the category.
+function chip(title, items, label) {
+  const node = el('select', { className: 'chip', title: label });
+  node.setAttribute('aria-label', label);
+  node.style.setProperty('--c', colorOf(title));
+  const current = model.categories.find((c) => c.title === title);
+  // An archived tab's category may have been deleted since.
+  if (!current) node.append(el('option', { value: '', textContent: title }));
+  node.append(...categoryOptions());
+  node.value = current?.id ?? '';
+  node.onchange = () => pickCategory(node.value, items.map((i) => i.id));
+  return node;
+}
+
+async function pickCategory(value, ids) {
+  const categoryId = value === NEW ? await newCategory() : value;
+  if (categoryId) await moveTo(ids, categoryId, true);
+  else render();
+}
+
 function draggable(node, getIds) {
   node.draggable = true;
   node.ondragstart = (e) => {
@@ -122,12 +158,12 @@ function draggable(node, getIds) {
 }
 
 function row(item) {
-  const showCategory = !item.groupId && (view === ALL || view === ARCHIVE_VIEW);
   const node = el('div', { className: 'row' },
     checkbox([item], `Select ${item.title}`),
     el('img', { src: iconFor(item.url), alt: '', loading: 'lazy', draggable: false }),
     el('button', { className: 'plain title', textContent: item.title, title: item.url, onclick: () => restore([item], false) }),
-    showCategory ? el('span', { className: 'tag', textContent: item.category }) : null,
+    chip(item.category, [item], item.groupId
+      ? 'Change category (moves this tab out of its window group)' : 'Change category'),
     el('span', { className: 'site', textContent: item.site, title: item.site }),
     el('span', { className: 'date', textContent: dateFormat.format(item.date), title: fullFormat.format(item.date) }),
     el('span', { className: 'tools' },
@@ -152,8 +188,8 @@ function card(key, title, items, group) {
         render();
       },
     }),
-    el('span', { className: 'tag', textContent:
-      (group && (view === ALL || view === ARCHIVE_VIEW) ? `${group.category} · ` : '') + plural(items.length, 'tab') }),
+    el('span', { className: 'tag', textContent: plural(items.length, 'tab') }),
+    group ? chip(group.category, items, 'Change category for these tabs') : null,
     group ? plainButton(group.archived ? 'Open window' : 'Restore window', () => restore(items, true)) : null,
     group ? plainButton('Rename', () => rename(group.id, group.title)) : null,
   );
@@ -163,9 +199,14 @@ function card(key, title, items, group) {
 
 function renderNav() {
   const saved = model.items.filter((i) => !i.archived);
-  const entry = (id, title, count, onDrop, className = '') => {
+  const entry = (id, title, count, onDrop, className = '', color = null) => {
     const node = el('button', { className, onclick: () => { view = id; selected.clear(); render(); } },
-      title, el('span', { textContent: count }));
+      el('span', { className: 'name', textContent: title }), el('span', { className: 'num', textContent: count }));
+    if (color) {
+      const dot = el('span', { className: 'dot' });
+      dot.style.setProperty('--c', color);
+      node.prepend(dot);
+    }
     if (id === view) node.setAttribute('aria-current', 'page');
     if (onDrop) {
       node.ondragover = (e) => {
@@ -183,24 +224,36 @@ function renderNav() {
     }
     return node;
   };
-  const categories = [...model.categories].sort((a, b) =>
-    (b.title === INBOX) - (a.title === INBOX) || byName(a, b));
   $('#nav').replaceChildren(
     entry(ALL, 'All saved', saved.length),
-    ...categories.map((c) => entry(c.id, c.title, saved.filter((i) => i.category === c.title).length,
-      (ids) => moveTo(ids, c.id))),
+    ...sortedCategories().map((c) => entry(c.id, c.title, saved.filter((i) => i.category === c.title).length,
+      (ids) => moveTo(ids, c.id, false), '', COLORS[c.color])),
     entry(ARCHIVE_VIEW, 'Archive', model.items.length - saved.length,
       (ids) => act('archive', { ids }, (n) => `Archived ${plural(n, 'tab')}.`), 'archive'),
   );
   $('#bulk-move').replaceChildren(
-    el('option', { value: '', textContent: 'Move to…' }),
-    ...categories.map((c) => el('option', { value: c.id, textContent: c.title })),
+    el('option', { value: '', textContent: 'Set category…' }),
+    ...categoryOptions(),
   );
 }
 
-async function moveTo(ids, categoryId) {
+// Dropping archived tabs on a category takes them out of the archive;
+// changing their category with keepArchived leaves them there.
+async function moveTo(ids, categoryId, keepArchived) {
   selected.clear();
-  await act('move', { ids, categoryId }, (n) => `Moved ${plural(n, 'tab')} to ${categoryTitle(categoryId)}.`);
+  await act('move', { ids, categoryId, keepArchived }, (n) => `Moved ${plural(n, 'tab')} to ${categoryTitle(categoryId)}.`);
+}
+
+function renderSwatches() {
+  const category = model.categories.find((c) => c.id === view);
+  $('#swatches').replaceChildren(...(category ? Object.entries(COLORS) : []).map(([name, hex]) => {
+    const node = el('button', {
+      className: 'swatch', title: name, ariaLabel: `Color: ${name}`, ariaPressed: String(name === category.color),
+      onclick: () => act('setColor', { id: category.id, color: name }),
+    });
+    node.style.setProperty('--c', hex);
+    return node;
+  }));
 }
 
 function renderSites() {
@@ -218,6 +271,7 @@ function render() {
   if (view !== ALL && view !== ARCHIVE_VIEW && !categoryTitle(view)) view = ALL;
   renderNav();
   renderSites();
+  renderSwatches();
 
   const items = visibleItems();
   // Never keep hidden rows selected: bulk actions must match what is on screen.
@@ -281,15 +335,13 @@ $('#bulk-unarchive').onclick = () => {
   selected.clear();
   act('unarchive', { ids }, (n) => `Moved ${plural(n, 'tab')} back to saved.`);
 };
-$('#bulk-move').onchange = (e) => e.target.value && moveTo([...selected], e.target.value);
+$('#bulk-move').onchange = (e) => pickCategory(e.target.value, [...selected]);
 $('#bulk-delete').onclick = () => remove(selectedItems());
 $('#bulk-clear').onclick = () => { selected.clear(); render(); };
 
 $('#undo').onclick = () => act('undo', {}, ({ reopened }) => `Undid the last save. Reopened ${plural(reopened, 'tab')}.`);
 $('#new-category').onclick = async () => {
-  const name = prompt('Category name');
-  if (name == null) return;
-  const id = await act('createCategory', { name });
+  const id = await newCategory();
   if (id) { view = id; selected.clear(); render(); }
 };
 $('#rename-category').onclick = () => {
@@ -310,6 +362,8 @@ function refreshSoon() {
   pending = setTimeout(refresh, 100);
 }
 for (const event of ['onCreated', 'onRemoved', 'onChanged', 'onMoved']) chrome.bookmarks[event].addListener(refreshSoon);
-chrome.storage.onChanged.addListener(refreshSoon);
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.lastSave || changes.colors) refreshSoon();
+});
 
 await Promise.all([refresh(), renderKeys()]);

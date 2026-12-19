@@ -7,6 +7,24 @@ export const ROOT = 'Tab Saver';
 export const INBOX = 'Inbox';
 export const ARCHIVE = 'Archive';
 
+// Bookmarks can't hold a color, so colors live in extension storage, keyed by
+// category name because bookmark IDs differ between synced devices.
+export const COLORS = {
+  blue: '#3b78d8', green: '#3f9152', orange: '#d9772b', purple: '#8a5cd0', red: '#d14343',
+  cyan: '#1f95a8', pink: '#cf4f91', yellow: '#c99a06', grey: '#6b7280',
+};
+
+const readColors = async () => (await chrome.storage.sync.get('colors')).colors ?? {};
+const writeColors = (colors) => chrome.storage.sync.set({ colors });
+
+function colorFor(title, colors) {
+  if (COLORS[colors[title]]) return colors[title];
+  if (title === INBOX) return 'grey';
+  const names = Object.keys(COLORS).filter((n) => n !== 'grey');
+  const hash = [...title].reduce((h, ch) => (h * 31 + ch.codePointAt(0)) >>> 0, 0);
+  return names[hash % names.length];
+}
+
 const bm = chrome.bookmarks;
 const isFolder = (node) => !node.url;
 
@@ -64,6 +82,7 @@ export async function readModel() {
   const root = await findRoot();
   if (!root) return { categories: [], groups: [], items: [] };
   const [tree] = await bm.getSubTree(root.id);
+  const colors = await readColors();
   const items = [];
   const groups = [];
 
@@ -105,7 +124,7 @@ export async function readModel() {
         else addItem(child, INBOX, null, true);
       }
     } else {
-      categories.push({ id: node.id, title: node.title });
+      categories.push({ id: node.id, title: node.title, color: colorFor(node.title, colors) });
       walkCategory(node, false);
     }
   }
@@ -155,7 +174,8 @@ export const archive = (ids) => mirror(ids, true);
 export const unarchive = (ids) => mirror(ids, false);
 
 // Move tabs to a category. A group whose tabs are all selected moves intact.
-export async function moveToCategory(ids, categoryId) {
+// With keepArchived, archived tabs change category but stay in the archive.
+export async function moveToCategory(ids, categoryId, keepArchived = false) {
   const layout = await ensureLayout();
   const [target] = await bm.get(categoryId);
   if (target.parentId !== layout.rootId || target.id === layout.archiveId) {
@@ -166,9 +186,15 @@ export async function moveToCategory(ids, categoryId) {
   const whole = new Set(
     model.groups.filter((g) => g.count && selectedPerGroup.get(g.id)?.length === g.count).map((g) => g.id),
   );
-  for (const groupId of whole) await moveLink(groupId, categoryId, layout);
+  const archivedDest = keepArchived && items.some((i) => i.archived)
+    ? (await ensureFolder(layout.archiveId, target.title)).id
+    : categoryId;
+  const destFor = (entry) => (entry.archived ? archivedDest : categoryId);
+  for (const group of model.groups) {
+    if (whole.has(group.id)) await moveLink(group.id, destFor(group), layout);
+  }
   for (const item of items) {
-    if (!whole.has(item.groupId)) await moveLink(item.id, categoryId, layout);
+    if (!whole.has(item.groupId)) await moveLink(item.id, destFor(item), layout);
   }
   return items.length;
 }
@@ -202,7 +228,20 @@ function checkCategoryName(name) {
 export async function createCategory(name) {
   const clean = checkCategoryName(name);
   const layout = await ensureLayout();
-  return (await ensureFolder(layout.rootId, clean)).id;
+  const existing = await childFolder(layout.rootId, clean);
+  if (existing) return existing.id;
+  // Start with a color no other category is using, if there is one.
+  const used = new Set((await readModel()).categories.map((c) => c.color));
+  const free = Object.keys(COLORS).find((name) => !used.has(name));
+  if (free) await writeColors({ ...(await readColors()), [clean]: free });
+  return (await bm.create({ parentId: layout.rootId, title: clean })).id;
+}
+
+export async function setColor(id, color) {
+  if (!COLORS[color]) throw new Error('Unknown color.');
+  const category = (await readModel()).categories.find((c) => c.id === id);
+  if (!category) throw new Error('That is not a category.');
+  await writeColors({ ...(await readColors()), [category.title]: color });
 }
 
 async function editableCategory(id) {
@@ -219,6 +258,8 @@ export async function renameCategory(id, name) {
   const { layout, node } = await editableCategory(id);
   if (clean === node.title) return;
   if (await childFolder(layout.rootId, clean)) throw new Error(`"${clean}" already exists.`);
+  const { [node.title]: _old, ...colors } = await readColors();
+  await writeColors({ ...colors, [clean]: colorFor(node.title, await readColors()) });
   await bm.update(id, { title: clean });
   // Keep archived tabs pointing at the renamed category.
   const twin = await childFolder(layout.archiveId, node.title);
@@ -227,9 +268,11 @@ export async function renameCategory(id, name) {
 
 // Deleting a category keeps its contents by moving them to the Inbox.
 export async function deleteCategory(id) {
-  const { layout } = await editableCategory(id);
+  const { layout, node } = await editableCategory(id);
   for (const child of await bm.getChildren(id)) await bm.move(child.id, { parentId: layout.inboxId });
   await bm.remove(id);
+  const { [node.title]: _old, ...colors } = await readColors();
+  await writeColors(colors);
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -244,17 +287,13 @@ async function uniqueTitle(parentId, title) {
   return name;
 }
 
-// batches: [{ groupTitle: string | null, tabs: [{ title, url }] }]
+// batches: [{ parentId, groupTitle: string | null, tabs: [{ title, url }] }]
 // All or nothing: a failed write rolls back, so callers may close tabs on success.
-export async function saveBatches(batches, categoryId) {
-  const layout = await ensureLayout();
-  const [category] = categoryId ? await bm.get(categoryId).catch(() => []) : [];
-  const usable = category && category.parentId === layout.rootId && category.id !== layout.archiveId;
-  const parentId = usable ? category.id : layout.inboxId;
+export async function saveBatches(batches) {
   const linkIds = [];
   const folderIds = [];
   try {
-    for (const { groupTitle, tabs } of batches) {
+    for (const { parentId, groupTitle, tabs } of batches) {
       let dest = parentId;
       if (groupTitle) {
         dest = (await bm.create({ parentId, title: await uniqueTitle(parentId, groupTitle) })).id;
@@ -271,12 +310,13 @@ export async function saveBatches(batches, categoryId) {
   return linkIds;
 }
 
+// Round-trip through URL so bookmarks and tabs compare in the same form.
+export const sameForm = (u) => (URL.canParse(u) ? new URL(u).href : u);
+
 // Saving a URL again supersedes its archived copies. Returns them so undo can put them back.
 export async function dropFromArchive(urls) {
-  // Round-trip through URL so both sides use the same normalized form.
-  const norm = (u) => (URL.canParse(u) ? new URL(u).href : u);
-  const wanted = new Set(urls.map(norm));
-  const stale = (await readModel()).items.filter((i) => i.archived && wanted.has(norm(i.url)));
+  const wanted = new Set(urls.map(sameForm));
+  const stale = (await readModel()).items.filter((i) => i.archived && wanted.has(sameForm(i.url)));
   await removeLinks(stale.map((i) => i.id));
   return stale.map(({ title, url, category, groupTitle }) => ({ title, url, category, groupTitle }));
 }
