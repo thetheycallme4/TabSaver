@@ -9,7 +9,9 @@
   <h1>Tab Saver</h1>
   <nav id="nav" aria-label="Categories"></nav>
   <button class="plain" id="new-category">+ New category</button>
+  <p id="order-hint">Drag to reorder, or press <kbd>Alt+↑</kbd> <kbd>Alt+↓</kbd></p>
   <section id="shortcuts">
+    <label id="prompt-label"><input type="checkbox" id="prompt-on-close"> Offer to organize after saving a window</label>
     <h2>Shortcuts</h2>
     <dl id="keys"></dl>
     <button id="edit-keys">Change shortcuts</button>
@@ -23,6 +25,7 @@
       <button class="plain" id="rename-category">Rename</button>
       <button class="plain danger" id="delete-category">Delete category</button>
     </span>
+    <button id="organize" title="Keyboard: O">Organize Inbox</button>
     <button id="undo">Undo last save</button>
   </header>
   <div id="filters">

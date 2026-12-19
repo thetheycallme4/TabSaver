@@ -99,6 +99,8 @@ try {
   const paths = (list) => list.map((x) => x.url.replace(site, ''));
   const check = async (name, fn) => { await fn(); console.log('ok  ', name); };
 
+  await page(() => chrome.storage.local.set({ promptOnClose: false }));
+
   await check('default shortcuts are registered', async () => {
     const keys = await page(async () => (await chrome.commands.getAll()).filter((c) => c.shortcut).map((c) => c.name));
     for (const k of ['save-tab', 'save-window', 'save-all', 'open-manager']) assert(keys.includes(k), k);
@@ -325,6 +327,121 @@ try {
     await pick('#tab-category', red);
     await until(() => ui((red) => document.querySelector('#tab-category').value === red, red), 'tab category');
     if (process.env.SHOTS) await shoot(`${base}/popup.html`, 'popup.png');
+  });
+
+  const press = async (sessionId, key) => {
+    const digit = /^\d$/.test(key);
+    const params = { key, code: digit ? `Digit${key}` : key.length === 1 ? `Key${key.toUpperCase()}` : key,
+      windowsVirtualKeyCode: { Escape: 27, Enter: 13, ArrowDown: 40, ArrowUp: 38 }[key] ?? key.toUpperCase().charCodeAt(0) };
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...params, ...(key.length === 1 ? { text: key } : key === 'Enter' ? { text: '\r' } : {}) }, sessionId);
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...params }, sessionId);
+  };
+  const session = async (url) => {
+    const { targetId } = await findTarget((t) => t.url === url);
+    return (await cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+  };
+  const order = async () => (await model()).categories.map((c) => c.title);
+
+  await check('categories can be reordered, with Inbox always first', async () => {
+    const research = (await model()).categories.find((c) => c.title === 'Research').id;
+    await send('reorderCategory', { id: research, beforeId: null });
+    assert.deepEqual(await order(), ['Inbox', 'Crimson', 'Blue', 'Research']);
+    await send('reorderCategory', { id: red, beforeId: research });
+    assert.deepEqual(await order(), ['Inbox', 'Blue', 'Crimson', 'Research']);
+    await send('reorderCategory', { id: red, beforeId: blue });
+    assert.deepEqual(await order(), ['Inbox', 'Crimson', 'Blue', 'Research']);
+    const ui = await attach((await findTarget((t) => t.url === `${base}/manager.html`)).targetId);
+    const nudge = (title, key) => ui((title, key) => {
+      const b = [...document.querySelectorAll('nav button')].find((b) => b.textContent.startsWith(title));
+      b.focus();
+      b.dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, bubbles: true }));
+    }, title, key);
+    await sleep(300);
+    await nudge('Crimson', 'ArrowDown');
+    await until(async () => (await order())[1] === 'Blue', 'nudge down');
+    await sleep(300);
+    await nudge('Crimson', 'ArrowUp');
+    await until(async () => (await order())[1] === 'Crimson', 'nudge up');
+  });
+
+  const promptUrl = `${base}/organize.html?just-saved`;
+  await check('saving a window prompts to organize: whole group, undo, tab by tab, find or create', async () => {
+    await page(() => chrome.storage.local.set({ promptOnClose: true }));
+    const w = await open(['/o1', '/o2', '/o3', '/o4']);
+    await send('save', { scope: 'window', windowId: w });
+    const s = await session(promptUrl);
+    const ui = await attach((await findTarget((t) => t.url === promptUrl)).targetId);
+    await until(() => ui(() => document.querySelectorAll('#unit li').length === 4), 'organizer');
+    const cats = () => Promise.all(['/o1', '/o2', '/o3', '/o4'].map(async (p) => (await saved(p))[0]?.category));
+    const catsAre = (...want) => until(async () => (await cats()).join() === want.join(), want.join());
+
+    await press(s, '1');
+    await catsAre('Crimson', 'Crimson', 'Crimson', 'Crimson');
+    assert((await saved('/o1'))[0].groupId);
+    await press(s, 'u');
+    await catsAre('Inbox', 'Inbox', 'Inbox', 'Inbox');
+
+    // Typed quickly, with no waiting between keys.
+    for (const k of ['t', '1', 's', '2']) await press(s, k);
+    await catsAre('Crimson', 'Inbox', 'Blue', 'Inbox');
+    assert.equal((await saved('/o1'))[0].groupId, null);
+    if (process.env.SHOTS) { await sleep(300); await shoot(promptUrl, 'prompt.png'); }
+    for (const k of ['u', 'u', 'u']) await press(s, k);
+    await catsAre('Inbox', 'Inbox', 'Inbox', 'Inbox');
+    const inGroup = (await model()).items.filter((i) => /\/o\d$/.test(i.url));
+    assert.equal(new Set(inGroup.map((i) => i.groupId)).size, 1);
+    assert.deepEqual(paths(inGroup), ['/o1', '/o2', '/o3', '/o4']);
+
+    // Every tab filed one by one, then undone: the emptied group comes back.
+    await until(() => ui(() => document.querySelector('[aria-current]')?.textContent.startsWith('Page /o1')), 'cursor');
+    for (const k of ['1', '1', '1', '2']) await press(s, k);
+    await catsAre('Crimson', 'Crimson', 'Crimson', 'Blue');
+    assert((await Promise.all(['/o1', '/o4'].map(saved))).every(([i]) => i.groupId === null));
+    for (const k of ['u', 'u', 'u', 'u']) await press(s, k);
+    await catsAre('Inbox', 'Inbox', 'Inbox', 'Inbox');
+    assert.equal(new Set(await Promise.all(['/o1', '/o2', '/o3', '/o4'].map(async (p) => (await saved(p))[0].groupId))).size, 1);
+
+    await press(s, 'Escape');
+    await until(() => ui(() => !document.querySelector('[aria-current]')), 'whole group view');
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: '/', code: 'Slash', text: '/', windowsVirtualKeyCode: 191 }, s);
+    await cdp('Input.insertText', { text: 'Recipes' }, s);
+    await press(s, 'Enter');
+    await catsAre('Recipes', 'Recipes', 'Recipes', 'Recipes');
+    await press(s, 'Escape').catch(() => {});
+    await until(async () => !(await cdp('Target.getTargets')).targetInfos.some((t) => t.url === promptUrl), 'prompt to close');
+  });
+
+  await check('Esc leaves the window in the Inbox; categorized windows and the off switch skip the prompt', async () => {
+    const prompts = async () => (await cdp('Target.getTargets')).targetInfos.filter((t) => t.url === promptUrl).length;
+    await send('save', { scope: 'window', windowId: await open(['/p1', '/p2']) });
+    const s = await session(promptUrl);
+    const ui = await attach((await findTarget((t) => t.url === promptUrl)).targetId);
+    await until(() => ui(() => document.querySelectorAll('#unit li').length === 2), 'organizer');
+    await press(s, 'Escape').catch(() => {});
+    await until(async () => !(await prompts()), 'prompt to close');
+    assert.equal((await saved('/p1'))[0].category, 'Inbox');
+    const w = await open(['/p3']);
+    await send('assignWindow', { windowId: w, categoryId: red });
+    await send('save', { scope: 'window', windowId: w });
+    await page(() => chrome.storage.local.set({ promptOnClose: false }));
+    await send('save', { scope: 'window', windowId: await open(['/p4']) });
+    await sleep(500);
+    assert.equal(await prompts(), 0);
+  });
+
+  await check('organizing the whole Inbox reuses the manager tab and empties it', async () => {
+    await send('openOrganizer');
+    const url = `${base}/organize.html`;
+    const s = await session(url);
+    const ui = await attach((await findTarget((t) => t.url === url)).targetId);
+    await until(() => ui(() => document.querySelector('#categories button')), 'organizer');
+    assert(!(await tabs()).some((t) => t.url === `${base}/manager.html`));
+    const inbox = async () => (await model()).items.filter((i) => !i.archived && i.category === 'Inbox').length;
+    assert(await inbox() > 0);
+    for (let i = 0; i < 20 && await inbox(); i++) { await press(s, '2'); await sleep(150); }
+    assert.equal(await inbox(), 0);
+    await press(s, 'Escape');
+    await findTarget((t) => t.url === `${base}/manager.html`);
   });
 
   await check('categories and locks come back after a browser restart', async () => {

@@ -2,6 +2,8 @@ import * as store from './store.js';
 import * as openTabs from './open.js';
 
 const MANAGER = chrome.runtime.getURL('manager.html');
+const ORGANIZER = chrome.runtime.getURL('organize.html');
+const PROMPT = `${ORGANIZER}?just-saved`;
 const SAVABLE = /^(https?|file|ftp):/;
 const BLANK = /^(chrome|brave):\/\/(newtab|new-tab-page)\/?$/;
 
@@ -80,7 +82,29 @@ async function save(scope, target = {}) {
   if (scope === 'all' || !survivors) await openManager();
 
   await Promise.all(closing.map((id) => chrome.tabs.remove(id).catch(() => {})));
+
+  if (scope !== 'tab') {
+    let start = 0;
+    const unsorted = batches.flatMap(({ parentId, tabs: { length } }) => {
+      const ids = linkIds.slice(start, (start += length));
+      return parentId === inboxId ? ids : [];
+    });
+    // The save is already done, so a problem here must not report it as failed.
+    await promptToOrganize(unsorted).catch((err) => console.warn(err));
+  }
   return { saved: savable.length, closed: toReopen.length, skipped };
+}
+
+// Offer to sort what was just saved. Everything is already safe in the Inbox, so
+// dismissing the prompt simply leaves it there.
+async function promptToOrganize(ids) {
+  const { promptOnClose = true } = await chrome.storage.local.get('promptOnClose');
+  if (!promptOnClose || !ids.length) return;
+  const open = (await chrome.tabs.query({})).find((t) => t.url === PROMPT);
+  const { toOrganize = [] } = open ? await chrome.storage.session.get('toOrganize') : {};
+  await chrome.storage.session.set({ toOrganize: [...toOrganize, ...ids] });
+  if (open) await chrome.windows.update(open.windowId, { focused: true });
+  else await chrome.windows.create({ url: PROMPT, type: 'popup', width: 720, height: 640, focused: true });
 }
 
 async function undo() {
@@ -143,13 +167,17 @@ async function restore({ ids, windowId, newWindow }) {
   return { opened: opened.length, failed: items.length - opened.length };
 }
 
-async function openManager() {
-  const tab = (await chrome.tabs.query({})).find((t) => t.url?.startsWith(MANAGER));
+const openManager = () => openPage(MANAGER);
+const openOrganizer = () => openPage(ORGANIZER);
+
+// The manager and the organizer share one tab.
+async function openPage(url) {
+  const tab = (await chrome.tabs.query({})).find((t) => t.url?.startsWith(MANAGER) || t.url === ORGANIZER);
   if (tab) {
-    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.tabs.update(tab.id, tab.url.startsWith(url) ? { active: true } : { active: true, url });
     await chrome.windows.update(tab.windowId, { focused: true });
   } else {
-    await chrome.tabs.create({ url: MANAGER });
+    await chrome.tabs.create({ url });
   }
 }
 
@@ -193,9 +221,12 @@ const actions = {
   undo,
   restore,
   openManager,
+  openOrganizer,
   archive: ({ ids }) => store.archive(ids),
   unarchive: ({ ids }) => store.unarchive(ids),
-  move: ({ ids, categoryId, keepArchived }) => store.moveToCategory(ids, categoryId, keepArchived),
+  move: ({ ids, categoryId, ...options }) => store.moveToCategory(ids, categoryId, options),
+  putBack: ({ entries, group }) => store.putBack(entries, group),
+  reorderCategory: ({ id, beforeId }) => store.reorderCategory(id, beforeId),
   assignTab: ({ tabId, categoryId }) => assign([tabId], categoryId),
   assignWindow: ({ windowId, categoryId }) => assignWindow(windowId, categoryId),
   lockWindow: ({ windowId, categoryId }) => openTabs.lockWindow(windowId, categoryId),
@@ -257,6 +288,7 @@ const SCOPES = { 'save-tab': 'tab', 'save-window': 'window', 'save-all': 'all' }
 
 function trigger(id, tab) {
   if (id === 'open-manager') run('openManager');
+  else if (id === 'organize') run('openOrganizer');
   else saveWithBadge({ scope: SCOPES[id], tabId: tab?.id, windowId: tab?.windowId }).catch(console.error);
 }
 

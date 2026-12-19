@@ -1,4 +1,4 @@
-import { $, send, el, plural, shortcuts, editShortcuts } from './ui.js';
+import { $, send, el, plural, shortcuts, editShortcuts, faviconOf } from './ui.js';
 import { readModel, INBOX, COLORS } from './store.js';
 
 const ALL = '*all';
@@ -87,13 +87,6 @@ const groupSorts = { ...itemSorts, site: itemSorts.new };
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const fullFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' });
 
-function iconFor(url) {
-  const src = new URL(chrome.runtime.getURL('/_favicon/'));
-  src.searchParams.set('pageUrl', url);
-  src.searchParams.set('size', '32');
-  return src.href;
-}
-
 function plainButton(text, onclick, className = '') {
   return el('button', { className: `plain ${className}`, textContent: text, onclick });
 }
@@ -115,16 +108,13 @@ function checkbox(items, label) {
 
 const colorOf = (title) => COLORS[model.categories.find((c) => c.title === title)?.color ?? 'grey'];
 
-const sortedCategories = () => [...model.categories].sort((a, b) =>
-  (b.title === INBOX) - (a.title === INBOX) || byName(a, b));
-
 async function newCategory() {
   const name = prompt('Category name');
   return name == null ? undefined : act('createCategory', { name });
 }
 
 const categoryOptions = () => [
-  ...sortedCategories().map((c) => el('option', { value: c.id, textContent: c.title })),
+  ...model.categories.map((c) => el('option', { value: c.id, textContent: c.title })),
   el('option', { value: NEW, textContent: '+ New category…' }),
 ];
 
@@ -160,7 +150,7 @@ function draggable(node, getIds) {
 function row(item) {
   const node = el('div', { className: 'row' },
     checkbox([item], `Select ${item.title}`),
-    el('img', { src: iconFor(item.url), alt: '', loading: 'lazy', draggable: false }),
+    el('img', { src: faviconOf(item.url), alt: '', loading: 'lazy', draggable: false }),
     el('button', { className: 'plain title', textContent: item.title, title: item.url, onclick: () => restore([item], false) }),
     chip(item.category, [item], item.groupId
       ? 'Change category (moves this tab out of its window group)' : 'Change category'),
@@ -197,6 +187,49 @@ function card(key, title, items, group) {
   return el('section', { className: 'card' }, head, ...(open ? items.map(row) : []));
 }
 
+const CATEGORY_DRAG = 'application/x-tab-saver-category';
+const reorderable = () => model.categories.filter((c) => c.title !== INBOX);
+
+// Listeners rather than on* handlers, because dropping tabs here uses those.
+function makeReorderable(node, id) {
+  node.draggable = true;
+  const clear = () => node.classList.remove('before', 'after');
+  const inLowerHalf = (e) => {
+    const box = node.getBoundingClientRect();
+    return e.clientY > box.top + box.height / 2;
+  };
+  node.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData(CATEGORY_DRAG, id);
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  node.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer.types.includes(CATEGORY_DRAG)) return;
+    e.preventDefault();
+    clear();
+    node.classList.add(inLowerHalf(e) ? 'after' : 'before');
+  });
+  node.addEventListener('dragleave', clear);
+  node.addEventListener('drop', (e) => {
+    clear();
+    const moved = e.dataTransfer.getData(CATEGORY_DRAG);
+    if (!moved || moved === id) return;
+    const list = reorderable().filter((c) => c.id !== moved);
+    const at = list.findIndex((c) => c.id === id) + (inLowerHalf(e) ? 1 : 0);
+    act('reorderCategory', { id: moved, beforeId: list[at]?.id ?? null });
+  });
+}
+
+// Moves the focused category, or the one being viewed, up or down one place.
+function nudgeCategory(step) {
+  const focused = document.activeElement?.closest('#nav button')?.dataset.id;
+  const list = reorderable();
+  const from = list.findIndex((c) => c.id === (focused ?? view));
+  const to = from + step;
+  if (from < 0 || to < 0 || to >= list.length) return;
+  const [moved] = list.splice(from, 1);
+  return act('reorderCategory', { id: moved.id, beforeId: list[to]?.id ?? null });
+}
+
 function renderNav() {
   const saved = model.items.filter((i) => !i.archived);
   const entry = (id, title, count, onDrop, className = '', color = null) => {
@@ -207,6 +240,7 @@ function renderNav() {
       dot.style.setProperty('--c', color);
       node.prepend(dot);
     }
+    node.dataset.id = id;
     if (id === view) node.setAttribute('aria-current', 'page');
     if (onDrop) {
       node.ondragover = (e) => {
@@ -224,13 +258,19 @@ function renderNav() {
     }
     return node;
   };
+  const focused = document.activeElement?.closest('#nav button')?.dataset.id;
   $('#nav').replaceChildren(
     entry(ALL, 'All saved', saved.length),
-    ...sortedCategories().map((c) => entry(c.id, c.title, saved.filter((i) => i.category === c.title).length,
-      (ids) => moveTo(ids, c.id, false), '', COLORS[c.color])),
+    ...model.categories.map((c) => {
+      const node = entry(c.id, c.title, saved.filter((i) => i.category === c.title).length,
+        (ids) => moveTo(ids, c.id, false), '', COLORS[c.color]);
+      if (c.title !== INBOX) makeReorderable(node, c.id);
+      return node;
+    }),
     entry(ARCHIVE_VIEW, 'Archive', model.items.length - saved.length,
       (ids) => act('archive', { ids }, (n) => `Archived ${plural(n, 'tab')}.`), 'archive'),
   );
+  if (focused) [...$('#nav').children].find((n) => n.dataset.id === focused)?.focus();
   $('#bulk-move').replaceChildren(
     el('option', { value: '', textContent: 'Set category…' }),
     ...categoryOptions(),
@@ -316,7 +356,7 @@ async function refresh() {
 
 async function renderKeys() {
   const keys = await shortcuts();
-  const labels = { 'save-tab': 'Save tab', 'save-window': 'Save window', 'save-all': 'Save everything', 'open-manager': 'Open manager' };
+  const labels = { 'save-tab': 'Save tab', 'save-window': 'Save window', 'save-all': 'Save everything', 'open-manager': 'Open manager', organize: 'Organize Inbox' };
   $('#keys').replaceChildren(...Object.entries(labels).flatMap(([id, label]) => [
     el('dt', { textContent: label }), el('dd', {}, el('kbd', { textContent: keys[id] || 'Not set' })),
   ]));
@@ -354,6 +394,23 @@ $('#delete-category').onclick = () => {
   }
 };
 $('#edit-keys').onclick = editShortcuts;
+
+const organize = () => (location.href = 'organize.html');
+$('#organize').onclick = organize;
+
+$('#prompt-on-close').checked = (await chrome.storage.local.get('promptOnClose')).promptOnClose ?? true;
+$('#prompt-on-close').onchange = (e) => chrome.storage.local.set({ promptOnClose: e.target.checked });
+
+let nudges = Promise.resolve();
+document.onkeydown = (e) => {
+  if (e.target.matches('input:not([type=checkbox]), select')) return;
+  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault();
+    nudges = nudges.then(() => nudgeCategory(e.key === 'ArrowUp' ? -1 : 1));
+  } else if (e.key.toLowerCase() === 'o' && !e.altKey && !e.metaKey && !e.ctrlKey) {
+    organize();
+  }
+};
 window.addEventListener('focus', renderKeys);
 
 let pending;

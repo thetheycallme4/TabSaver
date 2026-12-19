@@ -12,9 +12,25 @@ A Brave/Chromium extension that saves and closes a tab, a window, or everything 
 - Each category is a folder inside `Tab Saver`, with a color you choose in the manager.
 - In the manager, use the colored label on any tab or window group to change its category.
 - From the toolbar popup, give the current tab or the whole window a category while it is still open.
+- Drag categories in the sidebar to reorder them, or press Alt+Up and Alt+Down.
 - Lock a window to a category and new tabs opened in it join automatically.
 - A tab saves to the category it has while open, then to the one it had before it was last restored, then to the Inbox.
 - A window whose tabs have different categories is saved as one group per category.
+
+## Organize from the keyboard
+
+Press `O` in the manager to sort the Inbox one window group or single tab at a time. After you save a window, the same organizer opens for that window's uncategorized tabs. Press `Esc` to leave them in the Inbox, or turn the prompt off in the manager.
+
+| Key | Action |
+|---|---|
+| `1`–`9` | Assign that category |
+| `/` | Find or create a category by name |
+| `T` or `Enter` | Switch between the whole group and tab by tab |
+| `↑` `↓` | Pick a tab in the group |
+| `S` or `→` | Skip, leaving it in the Inbox |
+| `A` | Archive |
+| `U` | Undo |
+| `Esc` | Back, or close |
 
 ## Install
 
@@ -29,6 +45,7 @@ A Brave/Chromium extension that saves and closes a tab, a window, or everything 
 | Save window | Alt+Shift+W |
 | Save everything | Alt+Shift+A |
 | Open manager | Alt+Shift+M |
+| Organize Inbox | Not set |
 
 Change them at `brave://extensions/shortcuts`.
 

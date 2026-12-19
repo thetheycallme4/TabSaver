@@ -46,7 +46,6 @@ function fill(select, value, noneLabel, categories) {
 async function refresh() {
   const { categories, items } = await readModel();
   const { tabs, locks } = await readOpen();
-  categories.sort((a, b) => (b.title === INBOX) - (a.title === INBOX) || a.title.localeCompare(b.title));
   const categoryOf = (id) => categories.find((c) => c.id === tabs[id]?.cat)?.id ?? '';
 
   // Say where an unassigned tab will go.

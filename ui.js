@@ -15,6 +15,13 @@ export function el(tag, props = {}, ...children) {
 
 export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+export function faviconOf(url) {
+  const src = new URL(chrome.runtime.getURL('/_favicon/'));
+  src.searchParams.set('pageUrl', url);
+  src.searchParams.set('size', '32');
+  return src.href;
+}
+
 export async function shortcuts() {
   const all = await chrome.commands.getAll();
   return Object.fromEntries(all.map((c) => [c.name, c.shortcut]));

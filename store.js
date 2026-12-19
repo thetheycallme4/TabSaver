@@ -128,6 +128,8 @@ export async function readModel() {
       walkCategory(node, false);
     }
   }
+  // Categories keep their folder order, with the Inbox always first.
+  categories.sort((a, b) => (b.title === INBOX) - (a.title === INBOX));
   return { categories, groups, items };
 }
 
@@ -175,7 +177,8 @@ export const unarchive = (ids) => mirror(ids, false);
 
 // Move tabs to a category. A group whose tabs are all selected moves intact.
 // With keepArchived, archived tabs change category but stay in the archive.
-export async function moveToCategory(ids, categoryId, keepArchived = false) {
+// With split, tabs always leave their group, even the last one in it.
+export async function moveToCategory(ids, categoryId, { keepArchived = false, split = false } = {}) {
   const layout = await ensureLayout();
   const [target] = await bm.get(categoryId);
   if (target.parentId !== layout.rootId || target.id === layout.archiveId) {
@@ -184,7 +187,7 @@ export async function moveToCategory(ids, categoryId, keepArchived = false) {
   const { model, items } = await selectedItems(ids);
   const selectedPerGroup = Map.groupBy(items.filter((i) => i.groupId), (i) => i.groupId);
   const whole = new Set(
-    model.groups.filter((g) => g.count && selectedPerGroup.get(g.id)?.length === g.count).map((g) => g.id),
+    model.groups.filter((g) => !split && g.count && selectedPerGroup.get(g.id)?.length === g.count).map((g) => g.id),
   );
   const archivedDest = keepArchived && items.some((i) => i.archived)
     ? (await ensureFolder(layout.archiveId, target.title)).id
@@ -197,6 +200,26 @@ export async function moveToCategory(ids, categoryId, keepArchived = false) {
     if (!whole.has(item.groupId)) await moveLink(item.id, destFor(item), layout);
   }
   return items.length;
+}
+
+// Undo for organizing: return tabs to the Inbox, in their original group if they
+// had one. Returns the group's ID, which is new if the group had been emptied.
+export async function putBack(entries, group) {
+  const layout = await ensureLayout();
+  let dest = layout.inboxId;
+  if (group) {
+    const [folder] = await bm.get(group.id).catch(() => []);
+    if (folder) await moveLink(folder.id, layout.inboxId, layout);
+    dest = (folder ?? (await ensureFolder(layout.inboxId, group.title))).id;
+  }
+  for (const { id, index } of entries) {
+    const [node] = await bm.get(id);
+    if (node.parentId === dest) continue;
+    const count = (await bm.getChildren(dest)).length;
+    await bm.move(id, { parentId: dest, index: Math.min(index, count) });
+    await prune(node.parentId, layout);
+  }
+  return group ? dest : null;
 }
 
 export async function removeLinks(ids) {
@@ -235,6 +258,16 @@ export async function createCategory(name) {
   const free = Object.keys(COLORS).find((name) => !used.has(name));
   if (free) await writeColors({ ...(await readColors()), [clean]: free });
   return (await bm.create({ parentId: layout.rootId, title: clean })).id;
+}
+
+// Place a category before another one, or last when beforeId is null.
+export async function reorderCategory(id, beforeId) {
+  const { layout } = await editableCategory(id);
+  const siblings = await bm.getChildren(layout.rootId);
+  const at = beforeId ? siblings.findIndex((n) => n.id === beforeId) : siblings.length;
+  if (at < 0) throw new Error('That is not a category.');
+  // The index counts positions before the folder is taken out of the list.
+  await bm.move(id, { parentId: layout.rootId, index: at });
 }
 
 export async function setColor(id, color) {

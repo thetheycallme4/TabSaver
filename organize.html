@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Organize tabs</title>
+<link rel="icon" href="icons/48.png">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="organize.css">
+<main>
+  <header>
+    <h1 id="heading"></h1>
+    <span id="left"></span>
+  </header>
+  <section id="unit" aria-live="polite"></section>
+  <div id="categories" role="group" aria-label="Categories"></div>
+  <form id="finder" hidden>
+    <input id="find" placeholder="Find or create a category" aria-label="Find or create a category" autocomplete="off">
+    <p id="match"></p>
+  </form>
+  <p id="status" role="status"></p>
+  <footer id="actions"></footer>
+</main>
+<script type="module" src="organize.js"></script>
+</html>
