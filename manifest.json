@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Saver",
+  "version": "1.0.0",
+  "description": "Save and close tabs, windows, or everything into bookmarks, then organize them in a manager.",
+  "minimum_chrome_version": "120",
+  "permissions": ["bookmarks", "tabs", "storage", "contextMenus", "favicon"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Tab Saver" },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "commands": {
+    "save-tab": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Save and close the current tab"
+    },
+    "save-window": {
+      "suggested_key": { "default": "Alt+Shift+W" },
+      "description": "Save and close the current window"
+    },
+    "save-all": {
+      "suggested_key": { "default": "Alt+Shift+A" },
+      "description": "Save and close everything"
+    },
+    "open-manager": {
+      "suggested_key": { "default": "Alt+Shift+M" },
+      "description": "Open the Tab Saver manager"
+    }
+  }
+}

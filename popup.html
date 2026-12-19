@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Tab Saver</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { width: 290px; padding: 12px; display: grid; gap: 8px; }
+  .save { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; text-align: left; }
+  .save.primary kbd { color: inherit; }
+  label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  select { flex: 1; min-width: 0; color: var(--text); }
+  footer { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 8px; }
+  #status { margin: 0; color: var(--muted); }
+</style>
+<button class="save primary" data-scope="tab">Save tab <kbd data-key="save-tab"></kbd></button>
+<button class="save" data-scope="window">Save window <kbd data-key="save-window"></kbd></button>
+<button class="save" data-scope="all">Save everything <kbd data-key="save-all"></kbd></button>
+<label>Save to <select id="category"></select></label>
+<p id="status" role="status" hidden></p>
+<footer>
+  <button class="plain" id="manager">Manager</button>
+  <button class="plain" id="undo">Undo last save</button>
+  <button class="plain" id="keys">Shortcuts</button>
+</footer>
+<script type="module" src="popup.js"></script>
+</html>
